@@ -18,26 +18,56 @@ Server-side shopping cart for the FoodWise food-rescue marketplace. Manages per-
 
 ---
 
+## Architecture
+
+The service follows **hexagonal architecture (ports & adapters)** with a separate, framework-free domain model — see [ADR 0014](https://github.com/tapok332/foodwise-platform) for the platform-wide decision.
+
+```
+kh.karazin.foodwise.cart/
+├── domain/              # pure Java: Cart aggregate, CartItem, VO ids, MenuItemSnapshot
+├── application/
+│   ├── port/in/         # ManageCartUseCase, SyncCartItemsUseCase
+│   ├── port/out/        # CartRepository, StoreCatalogGateway
+│   └── usecase/         # CartService — orchestration + @Transactional boundaries
+├── adapter/
+│   ├── in/rest/         # CartController, wire DTOs, explicit REST mapper
+│   ├── in/kafka/        # CartEventConsumer (idempotent, manual ack)
+│   └── out/
+│       ├── persistence/ # JPA entities, Spring Data repo, CartPersistenceAdapter
+│       └── client/      # StoreServiceClient (circuit breaker) + StoreCatalogAdapter
+└── config/              # Spring wiring: security, Kafka, RestClient
+```
+
+Layer rules are enforced by [`HexagonalArchitectureTest`](src/test/java/kh/karazin/foodwise/cart/architecture/HexagonalArchitectureTest.java) (ArchUnit, runs in `gradlew test` and CI):
+
+- `domain` depends on no framework (Spring / JPA / Jackson) and no outer layer; the only sanctioned exception is the shared `Money` value object from `fw-common`.
+- `application` talks to the outside world only through ports — never to adapters.
+- `@RestController`, `@KafkaListener` and `@Entity` types exist only inside their adapter packages.
+
+Business invariants live in the [`Cart`](src/main/java/kh/karazin/foodwise/cart/domain/Cart.java) aggregate: line merging, single-currency totals, and the rule that items enter the cart only through a server-resolved `MenuItemSnapshot`. Use cases load the aggregate, invoke its behavior, and persist it through the `CartRepository` port; the persistence adapter reconciles the aggregate onto managed JPA entities and maps generated ids back.
+
+---
+
 ## Engineering Highlights
 
 ### Single-Store Invariant
 
-A cart item's `storeId` is **never accepted from the client**. On `POST /cart/items`, the service calls `StoreServiceClient.getMenuItem()` to fetch the authoritative `InternalMenuItemDto` from `store-service`, and writes the `storeId` from that server-side response onto the `CartItemEntity`. This prevents a client from constructing a cart that mixes items from different stores, which would break order-service's store-scoped validation downstream.
+A cart item's `storeId` is **never accepted from the client**. On `POST /cart/items`, the `addToCart` use case resolves the authoritative `MenuItemSnapshot` from `store-service` through the `StoreCatalogGateway` port, and [`Cart.addItem`](src/main/java/kh/karazin/foodwise/cart/domain/Cart.java) accepts item data only from that snapshot. This prevents a client from constructing a cart that mixes items from different stores, which would break order-service's store-scoped validation downstream.
 
-The `AddToCartRequest` record ([`AddToCartRequest.java`](src/main/java/kh/karazin/foodwise/cart/dto/AddToCartRequest.java)) accepts only `itemId` and `quantity`. The invariant is tested in [`CartServiceTest`](src/test/java/kh/karazin/foodwise/cart/service/CartServiceTest.java).
+The `AddToCartRequest` record ([`AddToCartRequest.java`](src/main/java/kh/karazin/foodwise/cart/adapter/in/rest/AddToCartRequest.java)) accepts only `itemId` and `quantity`. The invariant is tested in [`CartServiceTest`](src/test/java/kh/karazin/foodwise/cart/application/usecase/CartServiceTest.java) and [`CartTest`](src/test/java/kh/karazin/foodwise/cart/domain/CartTest.java).
 
 ### Server-Side Price Resolution
 
 Prices are never trusted from the client. Every `addToCart` call fetches the current `Money price` from `store-service` via the internal endpoint `GET /internal/items/{itemId}`. The `Money` value object carries amount as minor units and ISO-4217 currency code, stored as `price_amount_minor` + `price_currency` columns in `cart_items`. The cart total is recomputed from item prices on every write, making client-supplied totals irrelevant.
 
 Relevant classes:
-- [`CartService.addToCart`](src/main/java/kh/karazin/foodwise/cart/service/CartService.java) — price resolution logic
-- [`CartEntity.getTotalPrice`](src/main/java/kh/karazin/foodwise/cart/entity/CartEntity.java) — computed total via `Money::plus`
-- [`CartMoneyPersistenceIT`](src/test/java/kh/karazin/foodwise/cart/entity/CartMoneyPersistenceIT.java) — round-trip test against a real PostgreSQL 16 Testcontainer
+- [`CartService.addToCart`](src/main/java/kh/karazin/foodwise/cart/application/usecase/CartService.java) — use-case orchestration
+- [`Cart.totalPrice`](src/main/java/kh/karazin/foodwise/cart/domain/Cart.java) — domain-computed total via `Money::plus`
+- [`CartMoneyPersistenceIT`](src/test/java/kh/karazin/foodwise/cart/adapter/out/persistence/CartMoneyPersistenceIT.java) — round-trip test against a real PostgreSQL 16 Testcontainer
 
 ### Resilience4j Circuit Breaker
 
-`StoreServiceClient` ([`StoreServiceClient.java`](src/main/java/kh/karazin/foodwise/cart/service/StoreServiceClient.java)) is annotated with `@CircuitBreaker(name = "storeServiceCircuitBreaker", fallbackMethod = "getMenuItemFallback")`. The breaker uses a 10-call sliding window, 50% failure threshold, and a 10-second open-state wait. On circuit open or HTTP error, the fallback throws a typed `FoodWiseException` with error code `SERVICE_UNAVAILABLE`, which the global exception handler maps to a structured RFC 9457 problem detail response. 4xx responses from store-service are not retried.
+`StoreServiceClient` ([`StoreServiceClient.java`](src/main/java/kh/karazin/foodwise/cart/adapter/out/client/StoreServiceClient.java)) is annotated with `@CircuitBreaker(name = "storeServiceCircuitBreaker", fallbackMethod = "getMenuItemFallback")`. The breaker uses a 10-call sliding window, 50% failure threshold, and a 10-second open-state wait. On circuit open or HTTP error, the fallback throws a typed `FoodWiseException` with error code `SERVICE_UNAVAILABLE`, which the global exception handler maps to a structured RFC 9457 problem detail response. 4xx responses from store-service are not retried.
 
 ### Security Filter Chain
 
@@ -176,8 +206,11 @@ Flyway runs automatically on startup and applies `V1__create_cart_tables.sql`.
 
 Test coverage:
 
-- [`CartServiceTest`](src/test/java/kh/karazin/foodwise/cart/service/CartServiceTest.java) — unit tests for single-store invariant and price resolution (Mockito, no Spring context)
-- [`CartMoneyPersistenceIT`](src/test/java/kh/karazin/foodwise/cart/entity/CartMoneyPersistenceIT.java) — `Money` round-trip against real PostgreSQL 16 via `@ServiceConnection`
-- [`StoreServiceClientTest`](src/test/java/kh/karazin/foodwise/cart/service/StoreServiceClientTest.java) — circuit breaker and fallback behavior
+- [`CartTest`](src/test/java/kh/karazin/foodwise/cart/domain/CartTest.java) — pure domain tests: line merging, single-currency totals, catalog sync (no Spring context, no mocks)
+- [`CartServiceTest`](src/test/java/kh/karazin/foodwise/cart/application/usecase/CartServiceTest.java) — use-case tests for single-store invariant and the error-contract translation (Mockito, no Spring context)
+- [`CartMoneyPersistenceIT`](src/test/java/kh/karazin/foodwise/cart/adapter/out/persistence/CartMoneyPersistenceIT.java) — `Money` round-trip through the persistence adapter against real PostgreSQL 16 via `@ServiceConnection`
+- [`StoreServiceClientTest`](src/test/java/kh/karazin/foodwise/cart/adapter/out/client/StoreServiceClientTest.java) — typed deserialization and empty-body guard
+- [`StoreCatalogAdapterTest`](src/test/java/kh/karazin/foodwise/cart/adapter/out/client/StoreCatalogAdapterTest.java) — snapshot mapping and incomplete-payload guard
+- [`HexagonalArchitectureTest`](src/test/java/kh/karazin/foodwise/cart/architecture/HexagonalArchitectureTest.java) — ArchUnit layer rules
 - [`SecurityConfigTest`](src/test/java/kh/karazin/foodwise/cart/config/SecurityConfigTest.java) — filter chain configuration
 

@@ -1,4 +1,4 @@
-package kh.karazin.foodwise.cart.dto;
+package kh.karazin.foodwise.cart.adapter.in.rest;
 
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -8,8 +8,8 @@ import jakarta.validation.constraints.NotBlank;
  *
  * <p>{@code storeId} is intentionally NOT accepted from the client (Pack 1,
  * task 1.5). It is resolved server-side from the authoritative store-service
- * response in {@link kh.karazin.foodwise.cart.service.CartService#addToCart}
- * to prevent cross-store carts and any related order-validation bypass.
+ * snapshot inside the {@code addToCart} use case to prevent cross-store carts
+ * and any related order-validation bypass.
  * See {@code docs/decisions/0002-cart-cross-store-prevention.md}.
  */
 public record AddToCartRequest(

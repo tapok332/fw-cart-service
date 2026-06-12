@@ -1,7 +1,8 @@
-package kh.karazin.foodwise.cart.consumer;
+package kh.karazin.foodwise.cart.adapter.in.kafka;
 
-import kh.karazin.foodwise.cart.repository.CartItemRepository;
-import kh.karazin.foodwise.cart.service.CartService;
+import kh.karazin.foodwise.cart.application.port.in.SyncCartItemsUseCase;
+import kh.karazin.foodwise.cart.domain.ItemId;
+import kh.karazin.foodwise.cart.domain.ProfileId;
 import kh.karazin.foodwise.common.event.DomainEvent;
 import kh.karazin.foodwise.common.event.EventTopics;
 import kh.karazin.foodwise.common.event.payload.MenuItemUpdatedPayload;
@@ -17,15 +18,15 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Kafka consumer for cart-related events.
+ * Kafka adapter for cart-related events. Deserializes payloads, deduplicates
+ * by event id and delegates the business decision to {@link SyncCartItemsUseCase}.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class CartEventConsumer {
+class CartEventConsumer {
 
-    private final CartItemRepository cartItemRepository;
-    private final CartService cartService;
+    private final SyncCartItemsUseCase syncCartItems;
     private final IdempotentConsumer idempotentConsumer;
     private final JsonMapper objectMapper;
 
@@ -48,14 +49,10 @@ public class CartEventConsumer {
             MenuItemUpdatedPayload payload = objectMapper.convertValue(
                     event.payload(), MenuItemUpdatedPayload.class);
 
-            var cartItems = cartItemRepository.findByItemId(payload.menuItemId().toString());
-            for (var cartItem : cartItems) {
-                cartItem.setName(payload.name());
-                cartItem.setPrice(payload.price());
-                cartItem.setImageUrl(payload.imageUrl());
-                cartItemRepository.save(cartItem);
-            }
-            log.info("Updated {} cart items for menu item {}", cartItems.size(), payload.menuItemId());
+            int updated = syncCartItems.applyMenuItemUpdate(
+                    new ItemId(payload.menuItemId().toString()),
+                    payload.name(), payload.price(), payload.imageUrl());
+            log.info("Updated {} cart items for menu item {}", updated, payload.menuItemId());
         });
         ack.acknowledge();
     }
@@ -78,11 +75,11 @@ public class CartEventConsumer {
                     event.payload(), StockUpdatedPayload.class);
 
             if (payload.newStock() == 0) {
-                var cartItems = cartItemRepository.findByItemId(payload.boxId().toString());
-                if (!cartItems.isEmpty()) {
-                    cartItemRepository.deleteAll(cartItems);
+                int removed = syncCartItems.removeItemFromAllCarts(
+                        new ItemId(payload.boxId().toString()));
+                if (removed > 0) {
                     log.info("Removed {} cart items for out-of-stock box {}",
-                            cartItems.size(), payload.boxId());
+                            removed, payload.boxId());
                 }
             }
         });
@@ -108,7 +105,7 @@ public class CartEventConsumer {
             OrderCreatedPayload payload = objectMapper.convertValue(
                     event.payload(), OrderCreatedPayload.class);
 
-            cartService.clearCartIfPresent(payload.profileId());
+            syncCartItems.clearCartIfPresent(new ProfileId(payload.profileId()));
             log.info("Cleared cart for profile {} after order {}",
                     payload.profileId(), payload.orderId());
         });

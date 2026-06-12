@@ -1,9 +1,9 @@
-package kh.karazin.foodwise.cart.controller;
+package kh.karazin.foodwise.cart.adapter.in.rest;
 
 import jakarta.validation.Valid;
-import kh.karazin.foodwise.cart.dto.AddToCartRequest;
-import kh.karazin.foodwise.cart.dto.CartDto;
-import kh.karazin.foodwise.cart.service.CartService;
+import kh.karazin.foodwise.cart.application.port.in.ManageCartUseCase;
+import kh.karazin.foodwise.cart.domain.ItemId;
+import kh.karazin.foodwise.cart.domain.ProfileId;
 import kh.karazin.foodwise.common.exception.FoodWiseErrorCode;
 import kh.karazin.foodwise.common.exception.FoodWiseException;
 import kh.karazin.foodwise.common.response.ApiResponse;
@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 /**
- * REST controller for cart operations.
+ * REST adapter for cart operations.
  * All endpoints require the X-User-Id header for authentication.
  */
 @RestController
@@ -32,14 +32,14 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class CartController {
 
-    private final CartService cartService;
+    private final ManageCartUseCase manageCart;
 
     @GetMapping
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ApiResponse<CartDto>> getCart(
             @RequestHeader("X-User-Id") String userId) {
-        CartDto cart = cartService.getCart(parseUserId(userId));
-        return ResponseEntity.ok(ApiResponse.success(cart));
+        var cart = manageCart.getCart(parseUserId(userId));
+        return ResponseEntity.ok(ApiResponse.success(CartRestMapper.toDto(cart)));
     }
 
     @PostMapping("/items")
@@ -47,8 +47,9 @@ public class CartController {
     public ResponseEntity<ApiResponse<CartDto>> addToCart(
             @RequestHeader("X-User-Id") String userId,
             @Valid @RequestBody AddToCartRequest request) {
-        CartDto cart = cartService.addToCart(request, parseUserId(userId));
-        return ResponseEntity.ok(ApiResponse.success(cart));
+        var cart = manageCart.addToCart(
+                parseUserId(userId), new ItemId(request.itemId()), request.quantity());
+        return ResponseEntity.ok(ApiResponse.success(CartRestMapper.toDto(cart)));
     }
 
     @PutMapping("/items/{itemId}")
@@ -57,8 +58,9 @@ public class CartController {
             @RequestHeader("X-User-Id") String userId,
             @PathVariable String itemId,
             @RequestParam int quantity) {
-        CartDto cart = cartService.updateQuantity(itemId, quantity, parseUserId(userId));
-        return ResponseEntity.ok(ApiResponse.success(cart));
+        var cart = manageCart.updateQuantity(
+                parseUserId(userId), new ItemId(itemId), quantity);
+        return ResponseEntity.ok(ApiResponse.success(CartRestMapper.toDto(cart)));
     }
 
     @DeleteMapping("/items/{itemId}")
@@ -66,21 +68,21 @@ public class CartController {
     public ResponseEntity<ApiResponse<CartDto>> removeFromCart(
             @RequestHeader("X-User-Id") String userId,
             @PathVariable String itemId) {
-        CartDto cart = cartService.removeFromCart(itemId, parseUserId(userId));
-        return ResponseEntity.ok(ApiResponse.success(cart));
+        var cart = manageCart.removeFromCart(parseUserId(userId), new ItemId(itemId));
+        return ResponseEntity.ok(ApiResponse.success(CartRestMapper.toDto(cart)));
     }
 
     @DeleteMapping
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ApiResponse<Void>> clearCart(
             @RequestHeader("X-User-Id") String userId) {
-        cartService.clearCart(parseUserId(userId));
+        manageCart.clearCart(parseUserId(userId));
         return ResponseEntity.ok(ApiResponse.success(null));
     }
 
-    private UUID parseUserId(String userId) {
+    private ProfileId parseUserId(String userId) {
         try {
-            return UUID.fromString(userId);
+            return new ProfileId(UUID.fromString(userId));
         } catch (IllegalArgumentException e) {
             throw FoodWiseException.errorWithDescription(
                     FoodWiseErrorCode.INVALID_REQUEST, "Invalid X-User-Id header format");

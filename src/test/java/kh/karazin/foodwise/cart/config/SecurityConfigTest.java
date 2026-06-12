@@ -1,6 +1,7 @@
 package kh.karazin.foodwise.cart.config;
 
-import kh.karazin.foodwise.cart.controller.CartController;
+import kh.karazin.foodwise.cart.adapter.in.rest.AddToCartRequest;
+import kh.karazin.foodwise.cart.adapter.in.rest.CartController;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -43,8 +44,7 @@ class SecurityConfigTest {
         assertRequiresAuthenticated(CartController.class.getDeclaredMethod(
                 "getCart", String.class));
         assertRequiresAuthenticated(CartController.class.getDeclaredMethod(
-                "addToCart", String.class,
-                kh.karazin.foodwise.cart.dto.AddToCartRequest.class));
+                "addToCart", String.class, AddToCartRequest.class));
         assertRequiresAuthenticated(CartController.class.getDeclaredMethod(
                 "updateQuantity", String.class, String.class, int.class));
         assertRequiresAuthenticated(CartController.class.getDeclaredMethod(
